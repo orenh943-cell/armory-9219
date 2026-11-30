@@ -61,7 +61,7 @@ window._fbAuthReady = new Promise(function(resolve){
 });
 
 // === APP VERSION === update here when releasing a new version
-const APP_VERSION="2.3.223";
+const APP_VERSION="2.3.224";
 try { console.log("%cArmory System v" + APP_VERSION + " loaded", "color:#2ea043;font-weight:bold;font-size:13px;"); } catch(e){console.warn("[caught]",e);}
 
 // פונקציות Firebase
@@ -2887,6 +2887,90 @@ function _runBarrelAutoLink(db,setDb,authName){
   });
 }
 // === END AUTO BARREL LINKING ===
+// === v2.3.224: קני נגב זזים עם הנגב (PAIRED BARRELS) ===
+// לכל נגב יש קנים עם צ נגזר מ-4 הספרות האחרונות של צ הנגב. בכל פעם שהנגב נמצא במקום כלשהו
+// (אצל חייל / בפלוגה / בארון / בגדודי) — הקנים שלו מועברים לאותו מקום. הקנים מזוהים לפי צ בלבד.
+// לא יוצר קנים שלא קיימים, לא נוגע בקנים בלי צ, ומדלג על כל מצב לא חד-משמעי (נשק/קנה כפול, תיוג חייל ישן).
+// כתיבה ברמת שדה בלבד, וזהה בין אדמינים (אותו מצב → אותן כתיבות), כדי שלא ייווצרו כפילויות.
+const PAIRED_BARRELS=[
+  {gun:"נגב סער עם פיקטיני",barrel:"קנה נגב פיקטיני",serials:l4=>["1/"+l4,"2/"+l4]}
+  /* נגב 762 לא נכלל לפי בקשת המשתמש (30.11.2026) */
+];
+function _pbNorm(x){return x===undefined||x===null?"":String(x);}
+function _pbPlan(db){
+  const items=db.unitItems||{};const asg=db.assignments||{};
+  const sols={};try{getSoldiers(db).forEach(s=>{if(s&&s.id)sols[s.id]=s;});}catch(_){}
+  const ops=[];const reserved={};/* sid → מפתחות שכבר נבחרו בסבב הזה */
+  /* {kind:"ui",uid,fields,log} | {kind:"asgSet",sid,key,val,log} | {kind:"asgDel",sid,key,log} */
+  PAIRED_BARRELS.forEach(cfg=>{
+    const gunN=cleanItemName(cfg.gun),barN=cleanItemName(cfg.barrel);
+    /* אינדקס: איפה כל נשק וכל קנה נמצאים */
+    const gunHold={},gunUI={},barHold={},barUI={};
+    Object.entries(asg).forEach(([sid,a])=>{if(!a||typeof a!=="object")return;Object.entries(a).forEach(([k,v])=>{if(!isSerial(v))return;const cn=cleanItemName(k);const sv=String(v).trim();if(cn===gunN)(gunHold[sv]=gunHold[sv]||[]).push(sid);else if(cn===barN)(barHold[sv]=barHold[sv]||[]).push({sid,key:k});});});
+    Object.entries(items).forEach(([uid,v])=>{if(!v)return;const cn=cleanItemName(v.n||v.name||"");const sv=String(v.s||v.serial||"").trim();if(!sv)return;if(cn===gunN)(gunUI[sv]=gunUI[sv]||[]).push(uid);else if(cn===barN)(barUI[sv]=barUI[sv]||[]).push(uid);});
+    const gunSerials=new Set([...Object.keys(gunHold),...Object.keys(gunUI)]);
+    gunSerials.forEach(gs=>{
+      if(!isSerial(gs)||gs.length<4)return;
+      const holders=[...new Set(gunHold[gs]||[])];const uis=gunUI[gs]||[];
+      if(holders.length>1||uis.length>1)return;/* נשק כפול — לא נוגעים */
+      let target=null;
+      if(holders.length===1){const sid=holders[0];const sol=sols[sid];target={type:"soldier",sid,unit:sol&&sol.unit?sol.unit:null,name:sol?sol.name:sid};}
+      else if(uis.length===1){const gv=items[uis[0]];if(_uiIsHeld(gv))return;/* מתויג לחייל בלי שיוך — מצב ביניים, מדלגים */
+        target={type:"unit",u:gv.u||gv.unit||"גדודי",unit:gv.unit||gv.u||"גדודי",cabName:gv.cabName||null,location:gv.location||null};}
+      else return;
+      const l4=gs.slice(-4);
+      cfg.serials(l4).forEach(bs=>{
+        const bUIs=barUI[bs]||[];const bHold=barHold[bs]||[];
+        if(bUIs.length>1)return;/* קנה כפול — לא נוגעים */
+        if(bUIs.length===0&&bHold.length===0)return;/* הקנה לא קיים במלאי — לא יוצרים */
+        const bUid=bUIs[0]||null;const bv=bUid?items[bUid]:null;
+        const where=target.type==="soldier"?("חייל "+target.name):(target.u+(target.cabName?" / "+target.cabName:""));
+        const log=cfg.barrel+" "+bs+" הועבר יחד עם "+cfg.gun+" "+gs+" ← "+where;
+        if(target.type==="soldier"){
+          bHold.forEach(h=>{if(h.sid!==target.sid)ops.push({kind:"asgDel",sid:h.sid,key:h.key,log});});
+          if(!bHold.some(h=>h.sid===target.sid)){
+            const a=asg[target.sid]||{};const rs=reserved[target.sid]=reserved[target.sid]||new Set();let key=cfg.barrel;let i=2;while(a[key]!==undefined||rs.has(key))key=cfg.barrel+"__"+(i++);rs.add(key);
+            ops.push({kind:"asgSet",sid:target.sid,key,val:bs,log});
+          }
+          const okNow=bv&&bv.t==="soldier"&&_uiIsHeld(bv)&&_uiHolder(bv)===target.sid&&(!target.unit||_pbNorm(bv.u||bv.unit)===target.unit);
+          if(bv&&!okNow){const want={t:"soldier",assignedType:"soldier",si:target.sid,assignedSoldierId:target.sid};if(target.unit){want.u=target.unit;want.unit=target.unit;}
+            const f={};Object.entries(want).forEach(([k,x])=>{if(_pbNorm(bv[k])!==_pbNorm(x))f[k]=x;});if(Object.keys(f).length)ops.push({kind:"ui",uid:bUid,fields:f,log});}
+        }else{
+          if(!bv)return;/* הקנה רק אצל חייל בלי רשומת מלאי — משאירים (לא יוצרים רשומה) */
+          bHold.forEach(h=>ops.push({kind:"asgDel",sid:h.sid,key:h.key,log}));
+          const okNow=!_uiIsHeld(bv)&&!_uiHolder(bv)&&_pbNorm(bv.u||bv.unit||"גדודי")===target.u&&_pbNorm(bv.cabName)===_pbNorm(target.cabName)&&_pbNorm(bv.location)===_pbNorm(target.location);
+          if(okNow)return;
+          const want={t:"unit",assignedType:"unit",si:null,assignedSoldierId:null,sn:null,assignedSoldierName:null,u:target.u,unit:target.unit,cabName:target.cabName,location:target.location};
+          const f={};Object.entries(want).forEach(([k,x])=>{if(_pbNorm(bv[k])!==_pbNorm(x))f[k]=x;});if(Object.keys(f).length)ops.push({kind:"ui",uid:bUid,fields:f,log});
+        }
+      });
+    });
+  });
+  return ops;
+}
+function _runPairedBarrelSync(db,setDb,authName){
+  if(!db||!db._assignmentsLoaded||!db.unitItems||!db.assignments)return;
+  const ops=_pbPlan(db);if(!ops.length)return;
+  const logs=new Set();
+  ops.forEach(o=>{
+    logs.add(o.log);
+    if(o.kind==="ui")Object.entries(o.fields).forEach(([k,x])=>fbSet("db/unitItems/"+o.uid+"/"+k,x===undefined?null:x).catch(e=>console.warn("[fb-err]",e)));
+    else if(o.kind==="asgSet")fbSet("db/assignments/"+o.sid+"/"+o.key,o.val).catch(e=>console.warn("[fb-err]",e));
+    else if(o.kind==="asgDel")fbSet("db/assignments/"+o.sid+"/"+o.key,null).catch(e=>console.warn("[fb-err]",e));
+  });
+  setDb(prev=>{
+    const ui={...(prev.unitItems||{})};const as={...(prev.assignments||{})};
+    ops.forEach(o=>{
+      if(o.kind==="ui"){if(!ui[o.uid])return;const nv={...ui[o.uid]};Object.entries(o.fields).forEach(([k,x])=>{if(x===null)delete nv[k];else nv[k]=x;});ui[o.uid]=nv;}
+      else if(o.kind==="asgSet"){as[o.sid]={...(as[o.sid]||{}),[o.key]:o.val};}
+      else if(o.kind==="asgDel"){if(!as[o.sid])return;const a={...as[o.sid]};delete a[o.key];as[o.sid]=a;}
+    });
+    return{...prev,unitItems:ui,assignments:as};
+  });
+  logs.forEach(l=>{try{logAction("קנה_עם_נגב",l,authName||"מערכת");}catch(_){console.warn("[caught]",_);}});
+}
+// === END PAIRED BARRELS ===
+
 
 // === KITS FEATURE (Task: ערכות) ===
 const KIT_TEMPLATE_DEFAULT={items:[{makat:"146743715",qty:1},{makat:"146743711",qty:1},{makat:"146743712",qty:2},{makat:"146743713",qty:2},{makat:"146743714",qty:1},{makat:"146743703",qty:1},{makat:"146745022",qty:2},{makat:"146170015",qty:2},{makat:"146735069",qty:2},{makat:"146743710",qty:3},{makat:"146743705",qty:2},{makat:"146743701",qty:2}],serialMakats:[{makat:"146743702",count:2},{makat:"146743708",count:2}]};
@@ -10410,7 +10494,7 @@ let off12=()=>{};const t_login=setTimeout(()=>{off12=fbOn("db/loginLog",log=>{co
 /* v2.3.61: actLog scoped to last N days for performance (DB ~1.5MB → ~100KB). Default 30. UI calls window._loadActLogRange(days) to widen. days=0 means all-time. */
 let off13=()=>{};let _alLastRef=null;let _alLastCb=null;function _attachActLog(days){if(_alLastRef&&_alLastCb){try{_alLastRef.off("value",_alLastCb);}catch(_e){console.warn("[caught]",_e);}}const cb=snap=>{const v=snap.val()||{};setDb(prev=>({...prev,actLog:v,_actLogRangeDays:days}));idbSet("actLog",v).catch(e=>console.warn("[fb-err]",e));};let ref;if(days&&days>0){const fromKey=_ilDate(new Date(Date.now()-days*MS_PER_DAY));ref=rtdb.ref("db/actLog").orderByKey().startAt(fromKey);}else{ref=rtdb.ref("db/actLog");}ref.on("value",cb);_alLastRef=ref;_alLastCb=cb;off13=()=>{try{ref.off("value",cb);}catch(_e){console.warn("[caught]",_e);}};}window._loadActLogRange=_attachActLog;const t_log=setTimeout(()=>{if(!_alLastRef)_attachActLog(30);},2500);const off14=fbOn("db/inspections",data=>{setDb(prev=>({...prev,inspections:data||{}}));});/* v2.3.32 CRITICAL FIX: previous code wrote inspectionFamilies data into inspections, wiping all weapon-exam history on every page load. Replaced with a clean listener that only touches inspectionFamilies. */const off15=fbOn("db/inspectionFamilies",data=>{setDb(prev=>({...prev,inspectionFamilies:data||null}));});return()=>{// Clear all pending timers
 clearTimeout(t_sig);clearTimeout(t_test);clearTimeout(t_testHist);clearTimeout(t_ef);clearTimeout(t_log);clearTimeout(t_sigh);clearTimeout(t_login);// Detach listeners (some may not be attached yet, but ()=>{} is safe)
-off1();off2();off3();off4();offMeta();off5();off6();off7();off8();offWs();off9();off10();off11();off11b();off12();off13();off14();off15();offPwd();offTest();if(offSigHist)offSigHist();if(offTestHist)offTestHist();if(offNameMakat)offNameMakat();if(offSerials)offSerials();if(offDeleted)offDeleted();if(offSoldiers)offSoldiers();if(offArmoryMaster)offArmoryMaster();if(offCabNames)offCabNames();if(offAssignmentMeta)offAssignmentMeta();if(offVisutReq)offVisutReq();if(offVisutUsers)offVisutUsers();if(offDailyNotes)offDailyNotes();if(offWaSent)offWaSent();if(offDailyForms)offDailyForms();if(offSigs)offSigs();if(offKits)offKits();if(offKitTpl)offKitTpl();};},[]);React.useEffect(()=>{if(!db.kits||!db.unitItems)return;const tpl=_kitGetTemplate(db);Object.entries(db.kits).forEach(([kitId,kit])=>{if(kit.status!=="available")return;const serialItems=[];Object.entries(kit.serials||{}).forEach(([mk,arr])=>{(arr||[]).forEach(s=>{const f=_kitFindFreeUnitItemBySerial(db,mk,s);if(f)serialItems.push(f);});});if(serialItems.length===0)return;const cabs=Array.from(new Set(serialItems.map(f=>f.item.cabName||"")));if(cabs.length===1){const newCab=cabs[0];if((kit.cabName||"")!==newCab){fbSet("db/kits/"+kitId+"/cabName",newCab||"").catch(e=>console.warn("[fb-err]",e));}}/* v2.3.223: פריטי הערכה בארונות שונים — לא מזיזים/מוחקים מיקומים אוטומטית (היה מוחק cabName לפריטים לא קשורים). שינוי מיקום ערכה רק ידנית. */});},[db.unitItems,db.kits]);React.useEffect(()=>{try{_runBarrelAutoLink(db,setDb,auth?.name||"");}catch(e){console.warn("[barrel-auto]",e);}},[db.assignments,db.unitItems]);const[search,setSearch]=useState("");const[filterUnit,setFilterUnit]=useState("הכל");const[sigSortDir,setSigSortDir]=useState("desc");/* desc=מוכן ביותר קודם */
+off1();off2();off3();off4();offMeta();off5();off6();off7();off8();offWs();off9();off10();off11();off11b();off12();off13();off14();off15();offPwd();offTest();if(offSigHist)offSigHist();if(offTestHist)offTestHist();if(offNameMakat)offNameMakat();if(offSerials)offSerials();if(offDeleted)offDeleted();if(offSoldiers)offSoldiers();if(offArmoryMaster)offArmoryMaster();if(offCabNames)offCabNames();if(offAssignmentMeta)offAssignmentMeta();if(offVisutReq)offVisutReq();if(offVisutUsers)offVisutUsers();if(offDailyNotes)offDailyNotes();if(offWaSent)offWaSent();if(offDailyForms)offDailyForms();if(offSigs)offSigs();if(offKits)offKits();if(offKitTpl)offKitTpl();};},[]);React.useEffect(()=>{if(!db.kits||!db.unitItems)return;const tpl=_kitGetTemplate(db);Object.entries(db.kits).forEach(([kitId,kit])=>{if(kit.status!=="available")return;const serialItems=[];Object.entries(kit.serials||{}).forEach(([mk,arr])=>{(arr||[]).forEach(s=>{const f=_kitFindFreeUnitItemBySerial(db,mk,s);if(f)serialItems.push(f);});});if(serialItems.length===0)return;const cabs=Array.from(new Set(serialItems.map(f=>f.item.cabName||"")));if(cabs.length===1){const newCab=cabs[0];if((kit.cabName||"")!==newCab){fbSet("db/kits/"+kitId+"/cabName",newCab||"").catch(e=>console.warn("[fb-err]",e));}}/* v2.3.223: פריטי הערכה בארונות שונים — לא מזיזים/מוחקים מיקומים אוטומטית (היה מוחק cabName לפריטים לא קשורים). שינוי מיקום ערכה רק ידנית. */});},[db.unitItems,db.kits]);React.useEffect(()=>{try{_runBarrelAutoLink(db,setDb,auth?.name||"");}catch(e){console.warn("[barrel-auto]",e);}},[db.assignments,db.unitItems]);/* v2.3.224 */React.useEffect(()=>{try{_runPairedBarrelSync(db,setDb,auth?.name||"");}catch(e){console.warn("[paired-barrel]",e);}},[db.assignments,db.unitItems,db._assignmentsLoaded]);const[search,setSearch]=useState("");const[filterUnit,setFilterUnit]=useState("הכל");const[sigSortDir,setSigSortDir]=useState("desc");/* desc=מוכן ביותר קודם */
 const[soldierSortDir,setSoldierSortDir]=useState("none");// none=ללא מיון, desc=מוכן קודם
 const[filterSquad,setFilterSquad]=useState("הכל");const[itemSearch,setItemSearch]=useState("");const[selSoldier,setSelSoldier]=useState(null);const[signInPersonSoldier,setSignInPersonSoldier]=useState(null);const[resetPass,setResetPass]=useState("");const[resetUnlocked,setResetUnlocked]=useState(false);const[dailyType,setDailyType]=useState(null);const[histFilter,setHistFilter]=useState("הכל");const[bulkModal,setBulkModal]=useState(false);const[bulkExitModal,setBulkExitModal]=useState(false);const[bulkSendModal,setBulkSendModal]=useState(false);const[mobileMenu,setMobileMenu]=useState(false);const[showProfile,setShowProfile]=useState(false);const[addModal,setAddModal]=useState(false);const units=useMemo(()=>["הכל",...[...new Set(getSoldiers(db).map(s=>s.unit).filter(Boolean))].sort()],[]);const soldiers=useMemo(()=>{const assignments=db.assignments||{};const signatures=db.signatures||{};const customSoldiers=db.customSoldiers||{};const custom=Object.values(customSoldiers);/* אם Firebase לא נטען עדיין — נחזיר RAW_SOLDIERS + customSoldiers */
 // אם נטען — נחזיר את הכל מ-db.soldiers
