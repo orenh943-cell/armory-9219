@@ -61,7 +61,7 @@ window._fbAuthReady = new Promise(function(resolve){
 });
 
 // === APP VERSION === update here when releasing a new version
-const APP_VERSION="2.3.224";
+const APP_VERSION="2.3.225";
 try { console.log("%cArmory System v" + APP_VERSION + " loaded", "color:#2ea043;font-weight:bold;font-size:13px;"); } catch(e){console.warn("[caught]",e);}
 
 // פונקציות Firebase
@@ -2813,6 +2813,7 @@ function _runBarrelAutoLink(db,setDb,authName){
       const bundle=WEAPON_BUNDLES[cleanK];
       if(!bundle||Array.isArray(bundle)||!bundle.dynamic||!bundle.dynamic[0])return;
       if(!isSerial(val))return;
+      if(_PB_GUNS.has(cleanK))return;/* v2.3.225: מנוהל ע"י _runPairedBarrelSync */
       const dyn=bundle.dynamic[0];
       const derived=deriveBarrelSerial(val,dyn.serialFrom);
       if(!derived)return;
@@ -2830,6 +2831,7 @@ function _runBarrelAutoLink(db,setDb,authName){
       const cleanK=cleanItemName(k);
       const wepName=_barrelNameToWeaponName(cleanK);
       if(!wepName)return; // לא קנה
+      if(_PB_GUNS.has(cleanItemName(wepName))||_PB_BARRELS.has(cleanK))return;/* v2.3.225: מנוהל ע"י _runPairedBarrelSync */
       // האם יש לחייל את הנשק התואם עם צ ש-derived שלו===val?
       const cleanWep=cleanItemName(wepName);
       const matchingWep=Object.entries(asgn).find(([k2,v2])=>cleanItemName(k2)===cleanWep&&isSerial(v2)&&deriveBarrelSerial(v2,"last4_slash_2")===String(val));
@@ -2887,15 +2889,19 @@ function _runBarrelAutoLink(db,setDb,authName){
   });
 }
 // === END AUTO BARREL LINKING ===
-// === v2.3.224: קני נגב זזים עם הנגב (PAIRED BARRELS) ===
+// === v2.3.224/225: קנים זזים עם הנשק — נגב פיקטיני, מאג, נגב 762 (PAIRED BARRELS) ===
 // לכל נגב יש קנים עם צ נגזר מ-4 הספרות האחרונות של צ הנגב. בכל פעם שהנגב נמצא במקום כלשהו
 // (אצל חייל / בפלוגה / בארון / בגדודי) — הקנים שלו מועברים לאותו מקום. הקנים מזוהים לפי צ בלבד.
 // לא יוצר קנים שלא קיימים, לא נוגע בקנים בלי צ, ומדלג על כל מצב לא חד-משמעי (נשק/קנה כפול, תיוג חייל ישן).
 // כתיבה ברמת שדה בלבד, וזהה בין אדמינים (אותו מצב → אותן כתיבות), כדי שלא ייווצרו כפילויות.
 const PAIRED_BARRELS=[
-  {gun:"נגב סער עם פיקטיני",barrel:"קנה נגב פיקטיני",serials:l4=>["1/"+l4,"2/"+l4]}
-  /* נגב 762 לא נכלל לפי בקשת המשתמש (30.11.2026) */
+  {key:"npic",gun:"נגב סער עם פיקטיני",barrel:"קנה נגב פיקטיני",makat:"121508001",serials:l4=>["1/"+l4,"2/"+l4]},
+  /* v2.3.225: מאג ונגב 762 — קנה רזרבי אחד, פורמט קיים XXXX\2 (תואם WEAPON_BUNDLES) */
+  {key:"mag",gun:"מאג",barrel:"קנה למאג",makat:"123400011",serials:l4=>[l4+"\\2"]},
+  {key:"n762",gun:"נגב 762",barrel:"קנה למקלע נגב 762",makat:"121502222",serials:l4=>[l4+"\\2"]}
 ];
+/* נשקים/קנים שמנוהלים כאן — המנגנון הישן (_runBarrelAutoLink) מדלג עליהם כדי שלא ייווצרו רשומות כפולות */
+const _PB_GUNS=new Set(PAIRED_BARRELS.map(c=>c.gun));const _PB_BARRELS=new Set(PAIRED_BARRELS.map(c=>c.barrel));
 function _pbNorm(x){return x===undefined||x===null?"":String(x);}
 function _pbPlan(db){
   const items=db.unitItems||{};const asg=db.assignments||{};
@@ -2936,8 +2942,10 @@ function _pbPlan(db){
           if(bv&&!okNow){const want={t:"soldier",assignedType:"soldier",si:target.sid,assignedSoldierId:target.sid};if(target.unit){want.u=target.unit;want.unit=target.unit;}
             const f={};Object.entries(want).forEach(([k,x])=>{if(_pbNorm(bv[k])!==_pbNorm(x))f[k]=x;});if(Object.keys(f).length)ops.push({kind:"ui",uid:bUid,fields:f,log});}
         }else{
-          if(!bv)return;/* הקנה רק אצל חייל בלי רשומת מלאי — משאירים (לא יוצרים רשומה) */
           bHold.forEach(h=>ops.push({kind:"asgDel",sid:h.sid,key:h.key,log}));
+          if(!bv){/* הקנה היה רשום רק אצל חייל — יוצרים לו רשומת מלאי במקום של הנשק, עם מפתח קבוע (זהה בין אדמינים) */
+            const nuid="pb_"+cfg.key+"_"+bs.replace(/[^0-9A-Za-z]/g,"_");if(items[nuid])return;
+            ops.push({kind:"uiNew",uid:nuid,val:{n:cfg.barrel,s:bs,makat:cfg.makat||null,t:"unit",assignedType:"unit",u:target.u,unit:target.unit,cabName:target.cabName,location:target.location,addedAt:new Date().toLocaleDateString("he-IL"),_pairedFrom:gs},log});return;}
           const okNow=!_uiIsHeld(bv)&&!_uiHolder(bv)&&_pbNorm(bv.u||bv.unit||"גדודי")===target.u&&_pbNorm(bv.cabName)===_pbNorm(target.cabName)&&_pbNorm(bv.location)===_pbNorm(target.location);
           if(okNow)return;
           const want={t:"unit",assignedType:"unit",si:null,assignedSoldierId:null,sn:null,assignedSoldierName:null,u:target.u,unit:target.unit,cabName:target.cabName,location:target.location};
@@ -2957,6 +2965,7 @@ function _runPairedBarrelSync(db,setDb,authName){
     if(o.kind==="ui")Object.entries(o.fields).forEach(([k,x])=>fbSet("db/unitItems/"+o.uid+"/"+k,x===undefined?null:x).catch(e=>console.warn("[fb-err]",e)));
     else if(o.kind==="asgSet")fbSet("db/assignments/"+o.sid+"/"+o.key,o.val).catch(e=>console.warn("[fb-err]",e));
     else if(o.kind==="asgDel")fbSet("db/assignments/"+o.sid+"/"+o.key,null).catch(e=>console.warn("[fb-err]",e));
+    else if(o.kind==="uiNew")fbSet("db/unitItems/"+o.uid,sanitizeForFirebase(o.val)).catch(e=>console.warn("[fb-err]",e));
   });
   setDb(prev=>{
     const ui={...(prev.unitItems||{})};const as={...(prev.assignments||{})};
@@ -2964,6 +2973,7 @@ function _runPairedBarrelSync(db,setDb,authName){
       if(o.kind==="ui"){if(!ui[o.uid])return;const nv={...ui[o.uid]};Object.entries(o.fields).forEach(([k,x])=>{if(x===null)delete nv[k];else nv[k]=x;});ui[o.uid]=nv;}
       else if(o.kind==="asgSet"){as[o.sid]={...(as[o.sid]||{}),[o.key]:o.val};}
       else if(o.kind==="asgDel"){if(!as[o.sid])return;const a={...as[o.sid]};delete a[o.key];as[o.sid]=a;}
+      else if(o.kind==="uiNew"){if(!ui[o.uid]){const v={};Object.entries(o.val).forEach(([k,x])=>{if(x!==null&&x!==undefined)v[k]=x;});ui[o.uid]=v;}}
     });
     return{...prev,unitItems:ui,assignments:as};
   });
