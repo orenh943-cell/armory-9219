@@ -65,7 +65,7 @@ window._fbAuthReady = new Promise(function(resolve){
 });
 
 // === APP VERSION === update here when releasing a new version
-const APP_VERSION="2.3.261";
+const APP_VERSION="2.3.262";
 try { console.log("%cArmory System v" + APP_VERSION + " loaded", "color:#2ea043;font-weight:bold;font-size:13px;"); } catch(e){console.warn("[caught]",e);}
 
 // פונקציות Firebase
@@ -1162,7 +1162,7 @@ button, a, label, [onClick] {
 .sd3-del{background:transparent!important;color:var(--color-danger-fg)!important;border:1px solid var(--color-danger-fg)!important}
 .sd3-sig{flex-wrap:wrap;gap:10px}
 .sd3-act{width:100%;border-top:1px solid var(--color-border-muted);padding-top:10px}
-/* v2.3.261 — ניווט: כותרת + סרגל תחתון בטלפון, תפריט צד בקבוצות במחשב */
+/* v2.3.262 — ניווט: כותרת + סרגל תחתון בטלפון, תפריט צד בקבוצות במחשב */
 .nav-gh{padding:12px 16px 4px;font-size:12px;font-weight:700;color:var(--color-text-secondary)}
 .nav-gh:first-child{padding-top:4px}
 .desktop-sidebar nav button{min-height:36px;padding-top:6px!important;padding-bottom:6px!important}
@@ -12339,7 +12339,7 @@ function BattalionOverviewTab({auth,view,onNav}){
       weaponsCard),
     compCard,modal);
 }
-/* ===== v2.3.261: ניווט — קבוצות מסכים (תפריט צד + תפריט הטלפון) וסרגל תחתון בטלפון. תצוגה בלבד, לא כותב כלום.
+/* ===== v2.3.262: ניווט — קבוצות מסכים (תפריט צד + תפריט הטלפון) וסרגל תחתון בטלפון. תצוגה בלבד, לא כותב כלום.
    מסך שלא שויך לקבוצה מופיע תחת "נוסף", כך שמסך חדש לעולם לא נעלם מהתפריט. ===== */
 var NAV_GROUPS={
   armory:[["יום־יום",["dashboard","soldiers","daily","exitform"]],["החתמות",["signatures","signed","guarantors","uniforms","external"]],["מלאי וציוד",["armorystock","physstock","mystock","cabinets","kits","inventorybuilder"]],["תקינות",["inspection","broken","visut"]],["ניהול",["manage","battalion","perms","reports","reset"]]],
